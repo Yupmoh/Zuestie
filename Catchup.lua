@@ -18,8 +18,14 @@ local MAX_TOOLTIP_QUESTS = 12
 local checked = {} -- [questId] = true once the quest's prerequisites were checked against Questie
 local forPlayer = {} -- [questId] = whether Questie's race and class requirements allow the player
 local pastGuides = {} -- [guide title] = {list = titles oldest first, ending with the guide, index = {[title] = i}}
+local objectiveLines = {} -- [guide title] = {[questId] = positions of "|q id/n" in the raw guide text}
+local objectives = {} -- [guide title] = {[questId] = list of {obj, label, item, count}}
+local depositsWrapped = false
 local revision = 0
 local cacheKey, cacheResult
+
+-- Goal actions that do not work on a quest objective.
+local NOT_OBJECTIVE = {accept = true, turnin = true, bank = true}
 
 local function ShortTitle(title)
     return (title:match("([^\\]+)$") or title)
@@ -290,8 +296,9 @@ local function PastGuides(guide)
     if known then
         return known
     end
-    local prev = {}
+    local prev, byTitle = {}, {}
     for _, g in ipairs(ZGV.registeredguides) do
+        byTitle[g.title] = g
         local nextTitle = g.next or (g.headerdata and g.headerdata.next)
         nextTitle = type(nextTitle) == "string" and ZGV:SanitizeGuideTitle(nextTitle)
         local eligible = not g.condition_suggested_exclusive
@@ -303,7 +310,7 @@ local function PastGuides(guide)
             prev[nextTitle] = g.title
         end
     end
-    local list, index = {guide.title}, {[guide.title] = true}
+    local list, index, guides = {guide.title}, {[guide.title] = true}, {}
     local title = prev[guide.title]
     while title and not index[title] and #list < 50 do
         table.insert(list, 1, title)
@@ -312,8 +319,9 @@ local function PastGuides(guide)
     end
     for i, t in ipairs(list) do
         index[t] = i
+        guides[t] = byTitle[t]
     end
-    known = {list = list, index = index}
+    known = {list = list, index = index, guides = guides}
     pastGuides[guide.title] = known
     return known
 end
@@ -332,6 +340,115 @@ local function HomeGuide(q, past)
         end
     end
     return best or where[1]
+end
+
+-- Where each quest objective line of a guide is ("collect 3 Roc Gizzard##6257 |q 1452/1 |goto ..."), by quest.
+-- Read once per guide from the raw guide text, so guides that are not loaded need no parsing.
+local function ObjectiveLines(guide)
+    local byQuest = objectiveLines[guide.title]
+    if byQuest then
+        return byQuest
+    end
+    byQuest = {}
+    objectiveLines[guide.title] = byQuest
+    local raw = guide.rawdata
+    if type(raw) == "string" then
+        for at, q in raw:gmatch("()|q (%d+)/%d") do
+            q = tonumber(q)
+            local list = byQuest[q]
+            if not list then
+                list = {}
+                byQuest[q] = list
+            end
+            list[#list + 1] = at
+        end
+    end
+    return byQuest
+end
+
+-- The guide's lines for quest q's objectives: {obj, label ("3 Roc Gizzard", "Kill 8 Gordunni Brute"), item, count}.
+local function Objectives(guide, q)
+    local byQuest = objectives[guide.title]
+    if not byQuest then
+        byQuest = {}
+        objectives[guide.title] = byQuest
+    end
+    local list = byQuest[q]
+    if list then
+        return list
+    end
+    list = {}
+    byQuest[q] = list
+    local raw = guide.rawdata
+    for _, at in ipairs(ObjectiveLines(guide)[q] or {}) do
+        local first = at
+        while first > 1 and raw:byte(first - 1) ~= 10 do
+            first = first - 1
+        end
+        local last = raw:find("\n", at, true)
+        local line = raw:sub(first, (last or #raw + 1) - 1)
+        local obj = tonumber(line:match("|q " .. q .. "/(%d+)"))
+        local action, what = line:match("^%s*(%a+)%s+([^|]*)")
+        action = action and action:lower()
+        if obj and action and not NOT_OBJECTIVE[action] then
+            local label = what:gsub("##%d+", ""):gsub("%+", ""):match("^%s*(.-)%s*$")
+            local gather = action == "collect" or action == "get"
+            list[#list + 1] = {
+                obj = obj,
+                label = gather and label or (action:sub(1, 1):upper() .. action:sub(2) .. " " .. label),
+                item = gather and tonumber(what:match("##(%d+)")) or nil,
+                count = gather and tonumber(label:match("^(%d+)%s")) or 1,
+            }
+        end
+    end
+    return list
+end
+
+local function ItemCount(item)
+    local count = C_Item and C_Item.GetItemCount or GetItemCount
+    return count and count(item, true) or 0
+end
+
+-- Done when the quest log says so, or when the items are already in the bags or the bank: Zygor's guides
+-- bank quest items where they are gathered and take them out again for the turn-in.
+local function ObjectiveDone(q, o)
+    local quest = ZGV.questsbyid[q]
+    if quest and quest.inlog then
+        if quest.complete then
+            return true
+        end
+        local goal = type(quest.goals) == "table" and quest.goals[o.obj]
+        if type(goal) == "table" and goal.complete then
+            return true
+        end
+    end
+    return o.item ~= nil and ItemCount(o.item) >= o.count
+end
+
+-- Objectives of quest q that only earlier guides work on, not done yet: {label, title} each, from the first
+-- guide with a line for it. past: PastGuides of the guide; from: the first past guide to look in;
+-- covered: [obj] = true for objectives the guide itself works on from the step on (all: the whole quest).
+local function EarlierObjectives(q, past, from, covered)
+    if covered and covered.all then
+        return nil
+    end
+    local found, seen = nil, {}
+    for i = from, #past.list - 1 do
+        local title = past.list[i]
+        local guide = past.guides[title]
+        if guide then
+            for _, o in ipairs(Objectives(guide, q)) do
+                if not seen[o.obj] and not (covered and covered[o.obj]) then
+                    seen[o.obj] = true
+                    if not ObjectiveDone(q, o) then
+                        found = found or {}
+                        found[#found + 1] = {label = o.label, title = title}
+                    end
+                end
+            end
+        end
+    end
+    return found
 end
 
 function C.Ready()
@@ -357,6 +474,8 @@ end
 -- {count, quests = sorted ids, home = {[id] = guide title}, guides = {[title] = true}, unguided = sorted ids}.
 -- unguided: needed, but no Zygor guide picks them up. nil when the guide cannot be read (Zygor's parser
 -- failed): unknown, which must not end a catch-up. Cached per guide, step and quest log change.
+-- farm = {[id] = {{label, title}, ...}}: objectives only earlier guides work on, e.g. Rhapsody's Kalimdor
+-- Kocktail, turned in from the Hinterlands with items from Tanaris and Feralas. Its quest counts until done.
 function C.Needed(guide, fromStep)
     local key = guide.title .. "#" .. fromStep .. "#" .. revision
     if key == cacheKey then
@@ -366,9 +485,10 @@ function C.Needed(guide, fromStep)
     if not steps then
         return nil
     end
-    local result = {count = 0, quests = {}, home = {}, guides = {}, unguided = {}}
+    local result = {count = 0, quests = {}, home = {}, guides = {}, unguided = {}, farm = {}}
     -- What the guide takes care of from here: quests it accepts, and quests in the log it works on.
-    local own, accepts = {}, {}
+    -- covered: the quest objectives it works on itself.
+    local own, accepts, covered = {}, {}, {}
     for i = fromStep, #steps do
         local step = steps[i]
         if RequirementsMet(step) then
@@ -379,6 +499,17 @@ function C.Needed(guide, fromStep)
                     accepts[#accepts + 1] = q
                 elseif q and InLog(q) then
                     own[q] = true
+                end
+                -- A kill line without its objective number works on the quest (Model's BindObjective);
+                -- a collect line without one takes items out of the bank.
+                if q and not NOT_OBJECTIVE[goal.action or ""] and (goal.objnum or goal.action == "kill") then
+                    local c = covered[q] or {}
+                    covered[q] = c
+                    if goal.objnum then
+                        c[tonumber(goal.objnum)] = true
+                    else
+                        c.all = true
+                    end
                 end
             end
         end
@@ -403,6 +534,35 @@ function C.Needed(guide, fromStep)
             else
                 result.unguided[#result.unguided + 1] = q
             end
+        end
+    end
+    -- Objectives only earlier guides work on, of the quests the catch-up picks up and of the quests in the
+    -- log this guide works on. Their guides join the catch-up, which goes on until they are done.
+    local listed = {}
+    for _, q in ipairs(result.quests) do
+        listed[q] = true
+    end
+    local function AddEarlier(q, from)
+        local found = EarlierObjectives(q, past, from, covered[q])
+        if not found then
+            return
+        end
+        result.farm[q] = found
+        for _, o in ipairs(found) do
+            result.guides[o.title] = true
+        end
+        if not listed[q] then
+            listed[q] = true
+            result.count = result.count + 1
+            result.quests[#result.quests + 1] = q
+        end
+    end
+    for _, q in ipairs(result.quests) do
+        AddEarlier(q, past.index[result.home[q] or ""] or 1)
+    end
+    for q in pairs(own) do
+        if InLog(q) and not listed[q] then
+            AddEarlier(q, 1)
         end
     end
     table.sort(result.quests)
@@ -501,6 +661,9 @@ function C.Tooltip(tip, data)
             end
             local where = InLog(q) and "in your quest log" or ShortTitle(need.home[q] or "")
             tip:AddDoubleLine(QuestName(q), where, 1, 1, 1, 0.6, 0.6, 0.6)
+            for _, o in ipairs(need.farm[q] or {}) do
+                tip:AddDoubleLine("    " .. o.label, ShortTitle(o.title), 0.8, 0.8, 0.8, 0.6, 0.6, 0.6)
+            end
         end
         if #need.unguided > 0 then
             tip:AddLine("Not in Zygor's guides; Questie shows where they start:", 1, 0.82, 0, true)
@@ -555,6 +718,23 @@ local function IsCatchupGuide(guide)
 end
 C.IsCatchupGuide = IsCatchupGuide
 
+-- Zygor's guides take gathered quest items to the bank ("bank" lines) and out again at the turn-in. A catch-up
+-- keeps them in the bags instead: no trip to a far bank, and the step it returns to finds them there.
+local function SkipDeposits()
+    local QuestDB = ZGV.QuestDB
+    local original = QuestDB.MaybeSkipThisGoal
+    if depositsWrapped or type(original) ~= "function" then
+        return
+    end
+    depositsWrapped = true
+    QuestDB.MaybeSkipThisGoal = function(self, goal, ...)
+        if goal and goal.action == "bank" and Z.active and C.Active() and IsCatchupGuide(ZGV.CurrentGuide) then
+            return true, "catch-up keeps quest items in the bags"
+        end
+        return original(self, goal, ...)
+    end
+end
+
 function C.Start()
     if not (Z.active and C.Ready()) then
         Z.Print("catch-up needs Zygor's quest data; it is still loading.")
@@ -590,6 +770,9 @@ function C.Start()
         quests[q] = home or true
         if home then
             used[home] = true
+        end
+        for _, o in ipairs(need.farm[q] or {}) do
+            used[o.title] = true
         end
     end
     local guides = {}
@@ -681,6 +864,7 @@ function C.Update()
     if not C.Ready() then
         return
     end
+    SkipDeposits()
     local char = ZGV.db.char
     if not char.SISstarted then
         char.SISstarted = true -- QuestDB:IsQuestPossible checks chains only while this or SISdestination is set
@@ -705,6 +889,13 @@ function C.Update()
         Cancel()
         Z.Print(("caught up. Back to %s, step %d."):format(ShortTitle(target.title), step))
         ZGV:SetGuide(target.title, step)
+    end
+end
+
+-- Objective progress (Questie's QUEST_UPDATED) can finish what the catch-up needs; count again only then.
+function C.QuestProgress(q)
+    if cacheResult and cacheResult.farm[q] then
+        C.Invalidate()
     end
 end
 

@@ -767,6 +767,102 @@ check(ZGV.CurrentGuide == DEST and ZGV.CurrentStepNum == 2 and char.SISquests ==
     "jumps back to the step once the earlier quests are done")
 check(not Labels():find("Catching up") and not Labels():find("Earlier quests"), "no catch-up line once caught up")
 
+-- Catch-up with objectives in earlier guides: Rhapsody's Kalimdor Kocktail (1452) is picked up in Arathi,
+-- its items are gathered (and banked) in the Tanaris and Feralas guides, and the Hinterlands guide takes
+-- them out of the bank and turns it in. Rhapsody's Tale (1469) needs it. The Hinterlands guide gathers
+-- the Laden Dew Gland (2605) itself.
+local ARATHI = NewGuide("LEVELING\\Arathi Highlands (40-41)", {next = "Leveling Guides\\Swamp of Sorrows & Tanaris (43-44)"})
+local TANARIS = NewGuide("LEVELING\\Swamp of Sorrows & Tanaris (43-44)", {next = "Leveling Guides\\Feralas & Azshara (46-48)",
+    rawdata = "step\nkill Roc##5428\ncollect 3 Roc Gizzard##6257 |q 1452/1 |goto Tanaris 49,37 |usebank\n"
+        .. "step\nbank Roc Gizzard##6257 |goto Tanaris 52,28 |q 1452\n"})
+local FERALAS = NewGuide("LEVELING\\Feralas & Azshara (46-48)", {next = "Leveling Guides\\Tanaris & The Hinterlands (48-49)",
+    rawdata = "step\ncollect 3 Groddoc Liver##6259 |q 1452/3 |goto Feralas 58,59 |usebank\n"
+        .. "step\n\tcollect 3 Ironfur Liver##6258 |q 1452/2 |goto Feralas 58,59 |usebank\n"
+        .. "step\ncollect Laden Dew Gland##8428 |q 2605/1 |goto Feralas 40,40\n"
+        .. "step\nbank Ironfur Liver##6258 |goto Darnassus 39,41 |q 1452\n"})
+local HINTER = NewGuide("LEVELING\\Tanaris & The Hinterlands (48-49)")
+local function Line(fields)
+    fields.status = fields.status or "incomplete"
+    fields.text = fields.text or fields.action
+    return G(fields)
+end
+local DEPOSIT = Line{action = "bank", questid = 1452}
+ARATHI.steps = {S{Accept(1452, "Rhapsody's Kalimdor Kocktail")}}
+TANARIS.steps = {S{Line{action = "collect", questid = 1452, objnum = 1}}, S{DEPOSIT}}
+FERALAS.steps = {S{Line{action = "collect", questid = 1452, objnum = 3}}, S{Line{action = "collect", questid = 1452, objnum = 2}},
+    S{Line{action = "collect", questid = 2605, objnum = 1}}, S{Line{action = "bank", questid = 1452}}}
+HINTER.steps = {S{Line{action = "collect", questid = 1452, text = "Collect 3 Roc Gizzard from the bank"}},
+    S{Line{action = "collect", questid = 2605, objnum = 1}},
+    S{Line{action = "turnin", questid = 1452}, Accept(1469, "Rhapsody's Tale")}}
+for _, guide in ipairs({ARATHI, TANARIS, FERALAS, HINTER}) do GUIDES[#GUIDES + 1] = guide end
+QDATA[1452] = {name = "Rhapsody's Kalimdor Kocktail"}
+QDATA[1469] = {name = "Rhapsody's Tale"}
+QDATA[2605] = {name = "The Thirsty Goblin"}
+ZGV.Chains[1469] = 1452
+ZGV.QuestDB.GuideForQuest[1452] = {ARATHI.title}
+ZGV.questsbyid[2605] = {inlog = true, goals = {{complete = false}}}
+ZGV.QuestDB.MaybeSkipThisGoal = function() return false, "Zygor's own rule" end
+local function ObjectivesDone(on)
+    ZGV.questsbyid[1452] = {inlog = true, complete = on, goals = {{complete = on}, {complete = on}, {complete = on}}}
+end
+ZGV:SetGuide(HINTER.title, 1)
+MESSAGES.ZGV_GUIDE_LOADED("ZGV_GUIDE_LOADED")
+RunTimers()
+offer = Find("Earlier quests needed: 1, from 3 earlier guides")
+check(offer ~= nil, "a needed quest's objectives in earlier guides add those guides")
+GameTooltip.lines = {}
+M("TrackerQuestTooltip").Show(offer)
+local tipText = table.concat(GameTooltip.lines, "\n")
+check(tipText:find("Rhapsody's Kalimdor Kocktail | Arathi Highlands (40-41)", 1, true)
+    and tipText:find("    3 Roc Gizzard | Swamp of Sorrows & Tanaris (43-44)", 1, true)
+    and tipText:find("    3 Ironfur Liver | Feralas & Azshara (46-48)", 1, true)
+    and tipText:find("    3 Groddoc Liver | Feralas & Azshara (46-48)", 1, true),
+    "catch-up tooltip names each objective and the guide that gathers it")
+check(not tipText:find("Laden Dew Gland", 1, true), "objectives the guide gathers itself are left to it")
+offer.scripts.OnClick(offer, "LeftButton")
+RunTimers()
+check(LOADED == ARATHI.title and char.SISquests[1452] == ARATHI.title
+    and char.SISguides[TANARIS.title] == true and char.SISguides[FERALAS.title] == true,
+    "catch-up picks the quest up first, with the guides that gather its objectives on the way")
+ObjectivesDone(false)
+questCallbacks[1](1452, nil, 2)
+RunTimers()
+check(ZGV.CurrentGuide == ARATHI and char.SISquests ~= nil and Find("Catching up: 1 earlier quest left") ~= nil,
+    "accepting the quest does not end the catch-up while its objectives are open")
+ZGV:SetGuide(TANARIS.title, 1)
+RunTimers()
+check(ZGV.QuestDB:MaybeSkipThisGoal(DEPOSIT) == true, "catch-up skips Zygor's bank deposits")
+check(ZGV.QuestDB:MaybeSkipThisGoal(TANARIS.steps[1].goals[1]) == false, "catch-up leaves other goals to Zygor")
+Questie.API.Enums = {QuestUpdateTriggerReason = {QUEST_UPDATED = 2}}
+ZGV.questsbyid[1452].goals[1].complete = true
+questCallbacks[1](1452, 1, 2)
+RunTimers()
+check(ZGV.CurrentGuide == TANARIS and Find("Catching up: 1 earlier quest left") ~= nil,
+    "the catch-up goes on while some objectives are open")
+ObjectivesDone(true)
+questCallbacks[1](1452, 3, 2)
+RunTimers()
+check(ZGV.CurrentGuide == HINTER and ZGV.CurrentStepNum == 1 and char.SISquests == nil,
+    "objective progress ends the catch-up once the objectives are done")
+check(ZGV.QuestDB:MaybeSkipThisGoal(DEPOSIT) == false, "bank deposits are Zygor's again after the catch-up")
+Questie.API.Enums = nil
+ObjectivesDone(false)
+questCallbacks[1](1452, nil, 4)
+RunTimers()
+offer = Find("Earlier quests needed: 1, from 2 earlier guides")
+check(offer ~= nil, "a quest in the log whose items were never gathered counts")
+offer.scripts.OnClick(offer, "LeftButton")
+RunTimers()
+check(LOADED == TANARIS.title and ZGV.CurrentStepNum == 1, "that catch-up starts at the first step that gathers them")
+SlashCmdList.ZUESTIE("catchup")
+RunTimers()
+BAGS[6257], BAGS[6258], BAGS[6259] = 3, 3, 3
+questCallbacks[1](1452, nil, 4)
+RunTimers()
+check(not Labels():find("Earlier quests"), "items already in the bags or bank count as gathered")
+BAGS[6257], BAGS[6258], BAGS[6259] = nil, nil, nil
+ZGV.questsbyid[1452], ZGV.questsbyid[2605] = nil, nil
+
 -- Back to Zygor and logout
 SlashCmdList.ZUESTIE("zygor")
 check(Z.active == false, "/zu zygor turns Zuestie off")

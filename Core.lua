@@ -368,10 +368,12 @@ local function WaitForZygor()
         end
         -- Quest progress also moves Zygor's sticky steps, which send no messages of their own.
         -- Accepted, turned-in and abandoned quests change which earlier quests the guide still needs.
-        Questie.API.RegisterForQuestUpdates(function(_, _, reason)
+        Questie.API.RegisterForQuestUpdates(function(questId, _, reason)
             local reasons = Questie.API.Enums and Questie.API.Enums.QuestUpdateTriggerReason
             if not reasons or reason ~= reasons.QUEST_UPDATED then
                 Z.Catchup.Invalidate()
+            else
+                Z.Catchup.QuestProgress(questId)
             end
             Z.RefreshSoon()
         end)
