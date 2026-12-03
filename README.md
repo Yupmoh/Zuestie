@@ -35,6 +35,8 @@ Skipped a zone? When quests ahead in the guide need earlier quests you never did
 
 Click it to catch up. Zygor loads the earlier guide at the first needed quest and skips every step that does not lead to those quests. The line counts down as you turn them in. When the last one is done, you jump back to the step you left.
 
+Some quests need items or kills from guides you already finished, for example a quest the guide turns in from the Hinterlands with items gathered in Tanaris and Feralas. Those count too: the hover list names each item and its guide, the catch-up takes you to those steps, and the quest stays on the list until its objectives are done. Items already in your bags or bank count as gathered. Zygor's "deposit into the bank" steps are skipped during a catch-up, so the items stay in your bags.
+
 Zuestie uses Zygor's quest chains and fills the gaps with Questie's prerequisites. Quests for another race or class never count. Click the line again, or type `/zu catchup`, to stop: you go back to the step you left.
 
 While Zuestie is on, Zygor also skips accept steps whose earlier quests you have not done, so it stops sending you to quest givers who have nothing for you.
